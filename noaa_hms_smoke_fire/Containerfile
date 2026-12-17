@@ -1,0 +1,15 @@
+FROM python:3.12-slim
+
+# pyogrio's bundled GDAL needs libexpat1, which python:3.12-slim omits
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libexpat1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY ./noaa_hms_smoke_fire/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+
+COPY ./noaa_hms_smoke_fire/scripts /app/scripts
+COPY ./noaa_hms_smoke_fire/run.py /usr/local/bin/run.py
+
+ENV HMS_SCRIPTS_DIR=/app/scripts
+RUN chmod +x /usr/local/bin/run.py

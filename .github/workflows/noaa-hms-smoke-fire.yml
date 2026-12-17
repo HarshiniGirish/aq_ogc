@@ -1,0 +1,39 @@
+name: noaa-hms-smoke-fire
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'noaa_hms_smoke_fire/**'
+      - '!noaa_hms_smoke_fire/cwl_workflows/**'
+      - '.github/workflows/noaa-hms-smoke-fire.yml'
+  workflow_dispatch:
+
+concurrency:
+  # The generator commits the CWL back to main, so runs must not race on the push.
+  group: ogc-app-pack-deploy
+  cancel-in-progress: false
+
+jobs:
+  generate_app_pack:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Checkout repo content
+        uses: actions/checkout@v6
+
+      - name: Use OGC App Pack Generator Action
+        uses: MAAP-Project/ogc-app-pack-generator@1.2.0
+        with:
+          algorithm-configuration-path: noaa_hms_smoke_fire/algorithm_config.yml
+          dockerfile-path: noaa_hms_smoke_fire/Containerfile
+          cwl-workflow-dir: noaa_hms_smoke_fire/cwl_workflows
+          # Set to true (and add the MAAP_TOKEN repo secret) to register on every push.
+          deploy-app-pack: ${{ vars.DEPLOY_APP_PACK || 'false' }}
+          app-pack-register-endpoint: https://api.maap-project.org/api/ogc/processes
+        env:
+          MAAP_TOKEN: ${{ secrets.MAAP_TOKEN }}
