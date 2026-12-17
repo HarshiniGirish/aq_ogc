@@ -48,8 +48,9 @@ non-zero if a download or conversion fails, or if no data exists for any request
 
 1. Push to `main`. The workflow builds the image, pushes it to GHCR, regenerates and validates the CWL,
    and commits it back to `cwl_workflows/`.
-2. Make the image public so MAAP can pull it: GitHub → your profile → Packages →
-   `noaa_hms_smoke_fire` → Package settings → Change visibility → Public.
+2. MAAP must be able to pull the image anonymously. It is public today; if it ever becomes private,
+   set it back under GitHub → your profile → Packages → `noaa_hms_smoke_fire` → Package settings →
+   Change visibility → Public.
 3. Register the process, using one of:
    - **Automatically from the action:** add your MAAP token as the repository secret `MAAP_TOKEN`
      and set the repository variable `DEPLOY_APP_PACK` to `true`
