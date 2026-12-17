@@ -2,12 +2,19 @@
 
 OGC application package for the NOAA HMS smoke/fire algorithm from
 [Air-Quality-Portal/aq-data (`dps` branch)](https://github.com/Air-Quality-Portal/aq-data/tree/dps/dps),
-built for the MAAP with Marjorie Lucas's
-[OGC App Pack Generator](https://github.com/MAAP-Project/ogc-app-pack-generator) and laid out like her
-[ogc-app-pack-examples](https://github.com/marjo-luc/ogc-app-pack-examples).
+for running on the MAAP.
 
-For each requested day the job downloads the NOAA Hazard Mapping System (HMS) fire-point and
-smoke-polygon shapefiles and converts them into daily GeoPackages (EPSG:4326) ready for VEDA ingestion.
+The NOAA Hazard Mapping System (HMS) publishes daily satellite-derived fire detections (points) and
+smoke plumes (polygons with Light/Medium/Heavy density). For each requested day this algorithm:
+
+1. Downloads the HMS fire and/or smoke shapefile ZIPs from NOAA and validates their contents.
+2. Converts each day into its own GeoPackage in EPSG:4326, keeping every source column (lowercased) and adding:
+   - `datetime`: the observation day (UTC)
+   - `observed_datetime`: the smoke start time, or the fire detection time
+   - `density_rank` (smoke): Light = 1, Medium = 2, Heavy = 3
+   - `frp` (fire): fire radiative power, with HMS's `-999` stored as NULL
+3. Writes the GeoPackages and a `manifest.json` to the job output, and optionally uploads them to S3
+   for VEDA ingestion.
 
 ## Layout
 
