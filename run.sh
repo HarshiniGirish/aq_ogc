@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run command for MAAP registration from the repository (e.g. aq_ogc/run.sh).
 # Passes the named OGC inputs (--start_date, --end_date, --kind) through to run.py,
-# which writes the GeoPackages to S3 and the run report to ./output.
+# which fetches the submitter's MAAP AWS credentials, writes the GeoPackages
+# to S3, and writes the run report to ./output.
 set -euo pipefail
 
 basedir=$(dirname "$(readlink -f "$0")")

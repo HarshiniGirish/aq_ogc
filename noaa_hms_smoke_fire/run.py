@@ -82,8 +82,58 @@ def run(cmd):
     return subprocess.run(cmd).returncode
 
 
+def _credential_fields(resp):
+    """Accept both maap-py response shapes and return (key, secret, token)."""
+    creds = resp.get("credentials", resp) if isinstance(resp, dict) else {}
+    key = creds.get("aws_access_key_id") or creds.get("accessKeyId")
+    secret = creds.get("aws_secret_access_key") or creds.get("secretAccessKey")
+    token = creds.get("aws_session_token") or creds.get("sessionToken")
+    if not (key and secret and token):
+        raise RuntimeError("MAAP did not return temporary AWS credentials")
+    return key, secret, token
+
+
+def configure_aws_credentials():
+    """On MAAP, use the job submitter's temporary AWS credentials from maap-py.
+
+    DPS sets MAAP_PGT for the user who submitted the job. Those credentials
+    include any S3 bucket that user's MAAP team has been granted. Outside
+    MAAP (no MAAP_PGT), the existing AWS credential chain is left alone so a
+    local run can use the caller's own credentials.
+    """
+    if not os.environ.get("MAAP_PGT"):
+        print("MAAP_PGT is not set; using the existing AWS credential chain", flush=True)
+        return
+
+    from maap.maap import MAAP
+
+    resp = MAAP().aws.workspace_bucket_credentials()
+    paths = resp.get("authorized_s3_paths") or []
+    if paths:
+        matches = [p for p in paths if p.get("bucket") == BUCKET]
+        if not matches:
+            listed = ", ".join(p.get("uri", p.get("bucket", "?")) for p in paths)
+            raise SystemExit(
+                f"{BUCKET} is not available to the user who submitted this job. "
+                f"That user must be on the MAAP team the bucket was added to. "
+                f"Authorized paths: {listed}"
+            )
+        if all(p.get("access") == "read_only" for p in matches):
+            raise SystemExit(f"{BUCKET} is read-only for the user who submitted this job")
+        for path in matches:
+            print(f"S3 access: {path.get('uri')} ({path.get('access')})", flush=True)
+
+    key, secret, token = _credential_fields(resp)
+    os.environ["AWS_ACCESS_KEY_ID"] = key
+    os.environ["AWS_SECRET_ACCESS_KEY"] = secret
+    os.environ["AWS_SESSION_TOKEN"] = token
+    os.environ.pop("AWS_PROFILE", None)
+    print("Using temporary AWS credentials for the job submitter", flush=True)
+
+
 def main():
     args = parse_args()
+    configure_aws_credentials()
     kinds = list(KINDS) if args.kind == "all" else [args.kind]
     days = [args.start_date + timedelta(days=i) for i in range((args.end_date - args.start_date).days + 1)]
     print(f"Processing {args.start_date} .. {args.end_date} kinds={kinds}", flush=True)

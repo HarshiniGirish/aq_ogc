@@ -70,8 +70,9 @@ explicit dates. Re-running a day overwrites its shapefile components and GeoPack
 
 ## Prerequisites
 
-- The DPS worker role can read and write `s3://airquality-data-store-develop` (`hms_fire/`, `hms_smoke/`).
+- The user who **submits** the job must be on the MAAP team that `airquality-data-store-develop` was added to. At the start of the run, `run.py` calls `maap.aws.workspace_bucket_credentials()` and uses those temporary credentials for every S3 read and write. Registering the algorithm does not need this access; running it does.
 - The worker can make outbound HTTPS requests to `satepsanone.nesdis.noaa.gov`.
+- A local run (no `MAAP_PGT`) uses the caller's own AWS credentials instead.
 
 ## Build and register on MAAP
 
