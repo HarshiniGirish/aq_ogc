@@ -1,37 +1,33 @@
-algorithm_description: Downloads NOAA Hazard Mapping System (HMS) daily fire points and smoke polygons and converts them to daily GeoPackages for VEDA ingestion.
+algorithm_description: Daily NOAA Hazard Mapping System (HMS) fire-point and smoke-polygon ingest. Downloads the shapefile ZIPs from NOAA for the requested date range, uploads the shapefile components to s3://airquality-data-store-develop, then builds one GeoPackage per day and kind there. With no inputs it processes yesterday (UTC) only; the current day is never processed.
 algorithm_name: noaa_hms_smoke_fire
 algorithm_version: main
-keywords: ogc, air quality, hms, fire, smoke, geopackage
+keywords: ogc, air quality, hms, noaa, fire, smoke, geopackage
 code_repository: https://github.com/HarshiniGirish/aq_ogc.git
 citation: https://github.com/Air-Quality-Portal/aq-data.git
 author: VEDA
 contributor: HarshiniGirish
 license: TBD
-release_notes: Initial OGC application package of the aq-data HMS smoke/fire DPS algorithm.
+release_notes: Match the aq-data dps-hms-daily job - start_date/end_date/kind inputs, yesterday (UTC) by default, fetch to S3 then build daily GeoPackages in S3.
 run_command: run.py
-ram_min: 4096 # mebibytes
+ram_min: 8192 # mebibytes
 cores_min: 2
-outdir_max: 2048 # mebibytes
+outdir_max: 10240 # mebibytes
 time_limit: 3600 # seconds
 
 inputs:
-  - name: day
-    doc: Observation day in YYYYMMDD (or YYYY-MM-DD)
-    label: Day
-    type: string
-  - name: end_day
-    doc: Optional last day of an inclusive range, YYYYMMDD (or YYYY-MM-DD); defaults to day
-    label: End day
+  - name: start_date
+    doc: YYYY-MM-DD. Leave blank to default to the end date (yesterday UTC if that is blank too).
+    label: Start date
+    type: string?
+  - name: end_date
+    doc: YYYY-MM-DD, inclusive. Leave blank for yesterday (UTC). Must not be later than yesterday.
+    label: End date
     type: string?
   - name: kind
     doc: Which HMS product to process - all, fire, or smoke
-    label: Kind
+    label: Product kind
     type: string?
     default: all
-  - name: s3_output_prefix
-    doc: Optional s3://bucket/prefix to also upload the GeoPackages to (requires write access from the job)
-    label: S3 output prefix
-    type: string?
 
 outputs:
   - name: out

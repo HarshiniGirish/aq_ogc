@@ -2,29 +2,28 @@ cwlVersion: v1.2
 $graph:
 - class: Workflow
   label: noaa_hms_smoke_fire
-  doc: Downloads NOAA Hazard Mapping System (HMS) daily fire points and smoke polygons
-    and converts them to daily GeoPackages for VEDA ingestion.
+  doc: Daily NOAA Hazard Mapping System (HMS) fire-point and smoke-polygon ingest.
+    Downloads the shapefile ZIPs from NOAA for the requested date range, uploads the
+    shapefile components to s3://airquality-data-store-develop, then builds one GeoPackage
+    per day and kind there. With no inputs it processes yesterday (UTC) only; the current
+    day is never processed.
   id: noaa_hms_smoke_fire
   inputs:
-    day:
-      doc: Observation day in YYYYMMDD (or YYYY-MM-DD)
-      label: Day
-      type: string
-    end_day:
-      doc: Optional last day of an inclusive range, YYYYMMDD (or YYYY-MM-DD); defaults
-        to day
-      label: End day
+    start_date:
+      doc: YYYY-MM-DD. Leave blank to default to the end date (yesterday UTC if that
+        is blank too).
+      label: Start date
+      type: string?
+    end_date:
+      doc: YYYY-MM-DD, inclusive. Leave blank for yesterday (UTC). Must not be later
+        than yesterday.
+      label: End date
       type: string?
     kind:
       doc: Which HMS product to process - all, fire, or smoke
-      label: Kind
+      label: Product kind
       type: string?
       default: all
-    s3_output_prefix:
-      doc: Optional s3://bucket/prefix to also upload the GeoPackages to (requires
-        write access from the job)
-      label: S3 output prefix
-      type: string?
   outputs:
     out:
       type: Directory
@@ -33,10 +32,9 @@ $graph:
     process:
       run: '#main'
       in:
-        day: day
-        end_day: end_day
+        start_date: start_date
+        end_date: end_date
         kind: kind
-        s3_output_prefix: s3_output_prefix
       out:
       - outputs_result
 - class: CommandLineTool
@@ -47,34 +45,29 @@ $graph:
     NetworkAccess:
       networkAccess: true
     ResourceRequirement:
-      ramMin: 4096
+      ramMin: 8192
       coresMin: 2
-      outdirMax: 2048
+      outdirMax: 10240
     ToolTimeLimit:
       timelimit: 3600
   baseCommand: run.py
   inputs:
-    day:
-      type: string
+    start_date:
+      type: string?
       inputBinding:
         position: 1
-        prefix: --day
-    end_day:
+        prefix: --start_date
+    end_date:
       type: string?
       inputBinding:
         position: 2
-        prefix: --end_day
+        prefix: --end_date
     kind:
       type: string?
       inputBinding:
         position: 3
         prefix: --kind
       default: all
-    s3_output_prefix:
-      type: string?
-      inputBinding:
-        position: 4
-        prefix: --s3_output_prefix
   outputs:
     outputs_result:
       outputBinding:
@@ -93,9 +86,9 @@ s:dateCreated: 2026-12-17
 s:license: TBD
 s:softwareVersion: 1.0.0
 s:version: main
-s:releaseNotes: Initial OGC application package of the aq-data HMS smoke/fire DPS
-  algorithm.
-s:keywords: ogc, air quality, hms, fire, smoke, geopackage
+s:releaseNotes: Match the aq-data dps-hms-daily job - start_date/end_date/kind inputs,
+  yesterday (UTC) by default, fetch to S3 then build daily GeoPackages in S3.
+s:keywords: ogc, air quality, hms, noaa, fire, smoke, geopackage
 $namespaces:
   s: https://schema.org/
 $schemas:

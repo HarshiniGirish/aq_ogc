@@ -1,28 +1,34 @@
 # aq_ogc
 
-OGC application package for the NOAA HMS smoke/fire algorithm from
-[Air-Quality-Portal/aq-data (`dps` branch)](https://github.com/Air-Quality-Portal/aq-data/tree/dps/dps),
-for running on the MAAP.
+OGC application package for the daily NOAA HMS smoke/fire job from
+[Air-Quality-Portal/aq-data (`dps-hms-daily` branch)](https://github.com/Air-Quality-Portal/aq-data/tree/dps-hms-daily),
+for running on the MAAP. It behaves the same as that branch's `aq-hms-daily` DPS algorithm
+([PR #6](https://github.com/Air-Quality-Portal/aq-data/pull/6)).
 
 The NOAA Hazard Mapping System (HMS) publishes daily satellite-derived fire detections (points) and
-smoke plumes (polygons with Light/Medium/Heavy density). For each requested day this algorithm:
+smoke plumes (polygons with Light/Medium/Heavy density). For the requested dates (yesterday in UTC
+when no dates are given) this algorithm:
 
-1. Downloads the HMS fire and/or smoke shapefile ZIPs from NOAA and validates their contents.
-2. Converts each day into its own GeoPackage in EPSG:4326, keeping every source column (lowercased) and adding:
+1. Runs `fetch_hms_to_s3.py`: downloads the HMS fire and/or smoke shapefile ZIPs from NOAA, validates
+   them, and uploads the shapefile components to `s3://airquality-data-store-develop`. A day NOAA has
+   not published yet (404) is reported, not treated as a failure.
+2. For each day and kind whose `.shp` landed in S3, runs `hms-gpkg.py --daily` to build that day's
+   GeoPackage in EPSG:4326 in the same bucket, keeping every source column (lowercased) and adding:
    - `datetime`: the observation day (UTC)
    - `observed_datetime`: the smoke start time, or the fire detection time
    - `density_rank` (smoke): Light = 1, Medium = 2, Heavy = 3
    - `frp` (fire): fire radiative power, with HMS's `-999` stored as NULL
-3. Writes the GeoPackages and a `manifest.json` to the job output, and optionally uploads them to S3
-   for VEDA ingestion.
+3. Writes a JSON run report to the job output.
+
+The current day is never processed, because NOAA's file for it is still incomplete.
 
 ## Layout
 
 | Path | Role |
 | --- | --- |
-| `noaa_hms_smoke_fire/run.py` | Entrypoint (`run_command`). Parses the named OGC inputs, downloads from NOAA, converts, writes `output/`. |
-| `noaa_hms_smoke_fire/scripts/fetch_hms_to_s3.py` | Copied unchanged from aq-data; `run.py` reuses its NOAA URL, download and ZIP validation helpers. |
-| `noaa_hms_smoke_fire/scripts/hms-gpkg.py` | Copied unchanged from aq-data; does the shapefile → GeoPackage conversion. |
+| `noaa_hms_smoke_fire/run.py` | Entrypoint (`run_command`). Same logic as `script/run_hms_daily.py` in aq-data: picks the dates, runs the fetch, then the GeoPackage build, and writes the run report. |
+| `noaa_hms_smoke_fire/scripts/fetch_hms_to_s3.py` | Copied unchanged from aq-data; NOAA ZIP → shapefile components in S3. |
+| `noaa_hms_smoke_fire/scripts/hms-gpkg.py` | Copied unchanged from aq-data; shapefiles in S3 → daily GeoPackages in S3. |
 | `noaa_hms_smoke_fire/requirements.txt` | Python dependencies (geopandas, pyogrio, pandas, boto3). |
 | `noaa_hms_smoke_fire/Containerfile` | Image recipe; the generator builds it and pushes to `ghcr.io/harshinigirish/noaa_hms_smoke_fire:main`. |
 | `noaa_hms_smoke_fire/algorithm_config.yml` | Algorithm description: inputs, outputs, resources, metadata. |
@@ -35,22 +41,37 @@ smoke plumes (polygons with Light/Medium/Heavy density). For each requested day 
 
 | Name | Type | Description |
 | --- | --- | --- |
-| `day` | `string` | Observation day, `YYYYMMDD` or `YYYY-MM-DD`. |
-| `end_day` | `string?` | Last day of an inclusive range; defaults to `day`. |
+| `start_date` | `string?` | `YYYY-MM-DD`. Blank means the end date. |
+| `end_date` | `string?` | `YYYY-MM-DD`, inclusive. Blank means yesterday (UTC). Dates after yesterday are rejected. |
 | `kind` | `string?` | `all` (default), `fire`, or `smoke`. |
-| `s3_output_prefix` | `string?` | If set (e.g. `s3://airquality-data-store-develop`), the GeoPackages are also uploaded there under the same relative paths. The job must have write access to that bucket. |
 
-## Output (`out` directory)
+With all inputs blank the job processes yesterday only.
+
+## Outputs
+
+The GeoPackages are written to S3, not to the job output:
 
 ```
-output/
-  hms_fire/hms_fire_point_featuresdb/hms_fireYYYYMMDD.gpkg
-  hms_smoke/hms_smoke_featuresdb/hms_smokeYYYYMMDD.gpkg
-  manifest.json        # per-day download status and list of GeoPackages
+s3://airquality-data-store-develop/hms_fire/hms_fire<YYYYMMDD>.*                              # shapefile components
+s3://airquality-data-store-develop/hms_smoke/hms/hms_smoke<YYYYMMDD>.*
+s3://airquality-data-store-develop/hms_fire/hms_fire_point_featuresdb/hms_fire<YYYYMMDD>.gpkg
+s3://airquality-data-store-develop/hms_smoke/hms_smoke_featuresdb/hms_smoke<YYYYMMDD>.gpkg
 ```
 
-Days NOAA has not published are reported as `not_available` in `manifest.json`. The job exits
-non-zero if a download or conversion fails, or if no data exists for any requested day.
+The job output (`out` directory) holds only the run report:
+
+```
+output/hms_daily_<end_date YYYYMMDD>.json   # per day/kind status: ok, error, skipped_no_shapefile
+```
+
+The job exits 1 if the fetch or any GeoPackage step failed, so DPS marks it failed. A day whose NOAA
+file is not published at run time is skipped and is not retried by the next run; backfill it with
+explicit dates. Re-running a day overwrites its shapefile components and GeoPackage.
+
+## Prerequisites
+
+- The DPS worker role can read and write `s3://airquality-data-store-develop` (`hms_fire/`, `hms_smoke/`).
+- The worker can make outbound HTTPS requests to `satepsanone.nesdis.noaa.gov`.
 
 ## Build and register on MAAP
 
@@ -70,9 +91,8 @@ non-zero if a download or conversion fails, or if no data exists for any request
      - *Pre-built image:* check "Use pre-built algorithm container", container
        `ghcr.io/harshinigirish/noaa_hms_smoke_fire:main`, Run Command `run.py`, no build command.
 
-     In both cases use Minimum RAM `4` GB, 2 cores, and inputs `day` (string, required),
-     `end_day` (string, optional), `kind` (string, optional, default `all`),
-     `s3_output_prefix` (string, optional).
+     In both cases use Minimum RAM `8` GB, 2 cores, and inputs `start_date` (string, optional),
+     `end_date` (string, optional), `kind` (string, optional, default `all`).
    - **From a MAAP Hub workspace with maap-py:**
 
      ```python
@@ -85,23 +105,40 @@ non-zero if a download or conversion fails, or if no data exists for any request
      # maap.get_deployment_status(response.json()["deploymentJobID"])
      ```
 
-4. Run it from the Submit Jobs plugin (algorithm `noaa_hms_smoke_fire`, version `main`) with e.g.
-   `day = 20261215`, or with maap-py:
+4. Run it from the Submit Jobs plugin (algorithm `noaa_hms_smoke_fire`, version `main`), or with maap-py:
 
    ```python
-   maap.submit_job(process_id=PROCESS_ID, inputs={"day": "20261215", "kind": "all"},
-                   queue="maap-dps-sandbox", tag="hms-20261215")
+   # daily run: blank dates mean yesterday (UTC)
+   maap.submit_job(process_id=PROCESS_ID, inputs={"kind": "all"},
+                   queue="maap-dps-sandbox", tag="hms-daily")
+
+   # one specific day (use this first as a smoke test)
+   maap.submit_job(process_id=PROCESS_ID,
+                   inputs={"start_date": "2026-12-15", "end_date": "2026-12-15", "kind": "all"},
+                   queue="maap-dps-sandbox", tag="hms-2026-12-15")
    ```
 
-   Results land in `~/my-private-bucket/dps_output/noaa_hms_smoke_fire/...`.
+   The GeoPackages land in `s3://airquality-data-store-develop`; the run report lands in
+   `~/my-private-bucket/dps_output/noaa_hms_smoke_fire/...`.
+
+5. Schedule it: DPS has no built-in cron. Submit the daily job once a day from a scheduler (for example
+   a GitHub Actions `schedule:` trigger or an EventBridge rule) after NOAA publishes, e.g. 06:00 UTC.
 
 ## Run locally
 
-Without containers:
+Without containers (needs AWS credentials with write access to the bucket):
 
 ```bash
 pip install -r noaa_hms_smoke_fire/requirements.txt
-python noaa_hms_smoke_fire/run.py --day 20261215 --kind all
+
+# yesterday (UTC), fire and smoke
+python noaa_hms_smoke_fire/run.py
+
+# one specific day
+python noaa_hms_smoke_fire/run.py --start_date 2026-12-15 --end_date 2026-12-15
+
+# a backfill range, smoke only
+python noaa_hms_smoke_fire/run.py --start_date 2026-12-01 --end_date 2026-12-10 --kind smoke
 ```
 
 With the CWL and Docker (after the image is published):

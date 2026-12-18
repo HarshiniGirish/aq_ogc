@@ -1,155 +1,126 @@
 #!/usr/bin/env python3
-"""OGC entrypoint: download NOAA HMS fire/smoke shapefiles for a day (or range)
-and convert them to daily GeoPackages under ./output.
+"""OGC entrypoint for the daily HMS job: fetch NOAA shapefiles to S3, then build
+daily GeoPackages in S3. Mirrors script/run_hms_daily.py in aq-data (dps-hms-daily).
+
+With no inputs, processes yesterday (UTC) only. The current day is never
+processed because NOAA's file for it is still incomplete.
 
 MAAP passes each CWL input as a named argument (``--<name> value``) and stages
-out everything written to ./output when the job finishes.
+out everything written to ./output (here, the run report) when the job finishes.
 """
 
 import argparse
-from datetime import date, datetime, timedelta
-import importlib.util
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
-import tempfile
-from urllib.error import HTTPError
+
+import boto3
+from botocore.exceptions import ClientError
 
 SCRIPTS_DIR = Path(os.environ.get("HMS_SCRIPTS_DIR", Path(__file__).resolve().parent / "scripts"))
-OUTPUT_DIR = Path("output")
-
-# Matches the S3 layout used by the aq-data ingestion configs.
-OUTPUT_SUBDIRS = {
-    "fire": Path("hms_fire") / "hms_fire_point_featuresdb",
-    "smoke": Path("hms_smoke") / "hms_smoke_featuresdb",
+BUCKET = "airquality-data-store-develop"
+KINDS = {
+    # kind: (shapefile prefix, gpkg output prefix)
+    "fire": ("hms_fire/hms_fire", "hms_fire/hms_fire_point_featuresdb"),
+    "smoke": ("hms_smoke/hms/hms_smoke", "hms_smoke/hms_smoke_featuresdb"),
 }
 
 
-def _load_module(name, filename):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / filename)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def yesterday_utc():
+    return datetime.now(timezone.utc).date() - timedelta(days=1)
 
 
-def parse_day(value):
-    text = str(value).strip()
-    for fmt in ("%Y%m%d", "%Y-%m-%d"):
+def optional_date(value):
+    """Blank strings from optional OGC inputs mean unset."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y%m%d"):
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:
             continue
-    raise argparse.ArgumentTypeError(f"Invalid date {value!r}; use YYYYMMDD or YYYY-MM-DD")
+    raise argparse.ArgumentTypeError(f"Invalid date {value!r}; use YYYY-MM-DD")
 
 
-def optional(value):
-    """Treat empty strings from optional OGC inputs as unset."""
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--start_date", type=optional_date, help="YYYY-MM-DD (default: the end date)")
+    p.add_argument("--end_date", type=optional_date, help="YYYY-MM-DD, inclusive (default: yesterday UTC)")
+    p.add_argument("--kind", default="all", help="all, fire or smoke (default: all)")
+    p.add_argument("--output_dir", default="output", help="Where the run report is written (DPS keeps ./output)")
+    args = p.parse_args()
+    args.kind = (args.kind or "").strip().lower() or "all"
+    if args.kind not in ("all", "fire", "smoke"):
+        p.error("--kind must be one of: all, fire, smoke")
+    latest = yesterday_utc()
+    args.end_date = args.end_date or latest
+    args.start_date = args.start_date or args.end_date
+    if args.end_date > latest:
+        p.error(f"--end_date {args.end_date} is after yesterday ({latest}); today is never processed")
+    if args.start_date > args.end_date:
+        p.error("--start_date cannot be after --end_date")
+    return args
 
 
-def download_day(fetch, kind, day, raw_dir):
-    """Download one HMS ZIP and write its shapefile components to raw_dir/<kind>."""
-    url = fetch.build_url(kind, day)
-    payload = fetch.download_zip(url)
-    files = fetch.extract_components(payload, kind, day)
-    target = raw_dir / kind
-    target.mkdir(parents=True, exist_ok=True)
-    for filename, content in files.items():
-        (target / filename).write_bytes(content)
-    return url
+def shapefile_exists(s3, kind, day):
+    key = f"{KINDS[kind][0]}{day:%Y%m%d}.shp"
+    try:
+        s3.head_object(Bucket=BUCKET, Key=key)
+        return True
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+            return False
+        raise
 
 
-def upload_outputs(prefix, files):
-    import boto3
-
-    bucket, _, key_prefix = prefix.removeprefix("s3://").partition("/")
-    if not prefix.startswith("s3://") or not bucket:
-        raise ValueError(f"s3_output_prefix must look like s3://bucket/prefix, got {prefix!r}")
-    s3 = boto3.client("s3")
-    uploaded = []
-    for path in files:
-        relative = path.relative_to(OUTPUT_DIR).as_posix()
-        key = f"{key_prefix.rstrip('/')}/{relative}" if key_prefix else relative
-        s3.upload_file(str(path), bucket, key)
-        uploaded.append(f"s3://{bucket}/{key}")
-    return uploaded
+def run(cmd):
+    print("+", " ".join(cmd), flush=True)
+    return subprocess.run(cmd).returncode
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--day", required=True, type=parse_day, help="Observation day: YYYYMMDD or YYYY-MM-DD")
-    parser.add_argument("--end_day", help="Optional last day of an inclusive range: YYYYMMDD or YYYY-MM-DD")
-    parser.add_argument("--kind", default="all", help="all, fire, or smoke (default: all)")
-    parser.add_argument("--s3_output_prefix", help="Optional s3://bucket/prefix to also upload the GeoPackages to")
-    args = parser.parse_args()
+    args = parse_args()
+    kinds = list(KINDS) if args.kind == "all" else [args.kind]
+    days = [args.start_date + timedelta(days=i) for i in range((args.end_date - args.start_date).days + 1)]
+    print(f"Processing {args.start_date} .. {args.end_date} kinds={kinds}", flush=True)
 
-    end_day = parse_day(args.end_day) if optional(args.end_day) else args.day
-    if end_day < args.day:
-        parser.error("--end_day cannot be before --day")
-    kind = (optional(args.kind) or "all").lower()
-    if kind not in ("all", "fire", "smoke"):
-        parser.error("--kind must be one of: all, fire, smoke")
-    kinds = ("fire", "smoke") if kind == "all" else (kind,)
-    s3_prefix = optional(args.s3_output_prefix)
+    report = {"start_date": args.start_date.isoformat(), "end_date": args.end_date.isoformat(), "results": []}
+    failed = False
 
-    fetch = _load_module("fetch_hms_to_s3", "fetch_hms_to_s3.py")
-    hms_gpkg = _load_module("hms_gpkg", "hms-gpkg.py")
+    # 1. NOAA zip -> shapefile components in S3 (404s are reported, not fatal).
+    rc = run([
+        sys.executable, str(SCRIPTS_DIR / "fetch_hms_to_s3.py"),
+        "--start-date", args.start_date.isoformat(),
+        "--end-date", args.end_date.isoformat(),
+        "--kind", args.kind,
+    ])
+    report["fetch_exit_code"] = rc
+    failed |= rc != 0
 
-    OUTPUT_DIR.mkdir(exist_ok=True)
-    days = [args.day + timedelta(days=offset) for offset in range((end_day - args.day).days + 1)]
-    report = {"day": args.day.isoformat(), "end_day": end_day.isoformat(), "kind": kind, "results": []}
-    failures = 0
+    # 2. Shapefiles -> daily GPKG, only for days that actually landed in S3.
+    s3 = boto3.client("s3")
+    for day in days:
+        for kind in kinds:
+            entry = {"date": day.isoformat(), "kind": kind}
+            if not shapefile_exists(s3, kind, day):
+                entry["status"] = "skipped_no_shapefile"
+            else:
+                src = f"s3://{BUCKET}/{KINDS[kind][0]}{day:%Y%m%d}"
+                dst = f"s3://{BUCKET}/{KINDS[kind][1]}"
+                rc = run([sys.executable, str(SCRIPTS_DIR / "hms-gpkg.py"), src, dst, "--kind", kind, "--daily"])
+                entry["status"] = "ok" if rc == 0 else "error"
+                failed |= rc != 0
+            report["results"].append(entry)
 
-    with tempfile.TemporaryDirectory(prefix="hms_raw_") as tmp:
-        raw_dir = Path(tmp)
-        for day in days:
-            for layer in kinds:
-                entry = {"kind": layer, "date": day.isoformat(), "url": fetch.build_url(layer, day)}
-                try:
-                    download_day(fetch, layer, day, raw_dir)
-                    entry["status"] = "downloaded"
-                except HTTPError as exc:
-                    entry["status"] = "not_available" if exc.code == 404 else "error"
-                    entry["error"] = str(exc)
-                    failures += exc.code != 404
-                except Exception as exc:
-                    entry["status"] = "error"
-                    entry["error"] = str(exc)
-                    failures += 1
-                print(json.dumps(entry), flush=True)
-                report["results"].append(entry)
-
-        written = []
-        for layer in kinds:
-            source = raw_dir / layer
-            if not source.is_dir():
-                continue
-            target = OUTPUT_DIR / OUTPUT_SUBDIRS[layer]
-            try:
-                hms_gpkg.build_gpkg(str(source), str(target), kind=layer, daily=True)
-            except Exception as exc:
-                failures += 1
-                print(json.dumps({"kind": layer, "status": "conversion_error", "error": str(exc)}), flush=True)
-                continue
-            written.extend(sorted(target.glob("*.gpkg")))
-
-    report["geopackages"] = [p.relative_to(OUTPUT_DIR).as_posix() for p in written]
-    if s3_prefix and written:
-        report["s3_uploads"] = upload_outputs(s3_prefix, written)
-
-    report["failed"] = failures
-    (OUTPUT_DIR / "manifest.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({"geopackages": len(written), "failed": failures}), flush=True)
-
-    if failures:
-        sys.exit(1)
-    if not written:
-        print("No HMS data was available for the requested dates.", file=sys.stderr)
-        sys.exit(2)
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"hms_daily_{args.end_date:%Y%m%d}.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
