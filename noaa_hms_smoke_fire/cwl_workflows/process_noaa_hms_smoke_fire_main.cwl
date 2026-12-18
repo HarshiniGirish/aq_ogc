@@ -5,8 +5,8 @@ $graph:
   doc: Daily NOAA Hazard Mapping System (HMS) fire-point and smoke-polygon ingest.
     Downloads the shapefile ZIPs from NOAA for the requested date range, uploads the
     shapefile components to s3://airquality-data-store-develop, then builds one GeoPackage
-    per day and kind there. With no inputs it processes yesterday (UTC) only; the current
-    day is never processed.
+    per day and kind there. With no inputs it processes yesterday (UTC) only; the
+    current day is never processed.
   id: noaa_hms_smoke_fire
   inputs:
     start_date:
@@ -81,8 +81,8 @@ s:contributor:
   s:name: HarshiniGirish
 s:citation: https://github.com/Air-Quality-Portal/aq-data.git
 s:codeRepository: https://github.com/HarshiniGirish/aq_ogc.git
-s:commitHash: 486a7109d263829f0ed18a5d60c953207c283a10
-s:dateCreated: 2026-12-17
+s:commitHash: 21e3947df5edc92d79e566d11855017a35c56223
+s:dateCreated: 2026-12-18
 s:license: TBD
 s:softwareVersion: 1.0.0
 s:version: main
