@@ -81,7 +81,7 @@ s:contributor:
   s:name: HarshiniGirish
 s:citation: https://github.com/Air-Quality-Portal/aq-data.git
 s:codeRepository: https://github.com/HarshiniGirish/aq_ogc.git
-s:commitHash: 21e3947df5edc92d79e566d11855017a35c56223
+s:commitHash: d6599509fdd604983a0ccfe9092df5473b907578
 s:dateCreated: 2026-12-18
 s:license: TBD
 s:softwareVersion: 1.0.0
